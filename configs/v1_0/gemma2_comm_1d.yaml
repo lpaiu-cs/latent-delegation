@@ -1,0 +1,132 @@
+experiment:
+  name: gemma2_comm_1d
+  output_root: outputs
+
+model:
+  family: gemma2
+  large_model_name: google/gemma-2-9b
+  small_model_name: google/gemma-2-2b
+  tokenizer_name: google/gemma-2-2b
+  load_in_4bit: true
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_compute_dtype: bfloat16
+  torch_dtype: bfloat16
+  freeze_backbones: true
+  gradient_checkpointing: false
+  trust_remote_code: false
+  allow_qwen_fallback: false
+  debug_random_init: false
+
+split:
+  large_prefix_end: 23
+  large_removed_start: 24
+  large_removed_end: 29
+  large_suffix_start: 30
+  small_entry_target_layer: 13
+  small_delegate_start: 14
+  small_delegate_end: 19
+
+adapters:
+  entry_projector: affine
+  return_adapter_rank: 64
+  bridge_rank: 64
+  gate_init: 0.01
+  use_rmsnorm_after_entry: true
+  rms_norm_eps: 1.0e-6
+
+training:
+  seed: 42
+  seq_len: 256
+  micro_batch_size: 1
+  grad_accum_steps: 32
+  num_workers: 0
+  learning_rate: 3.0e-4
+  weight_decay: 0.0
+  max_grad_norm: 1.0
+  log_every: 5
+  stage_a:
+    max_steps: 100
+    save_every: 50
+  stage_b:
+    max_steps: 100
+    save_every: 50
+  stage_c:
+    max_steps: 100
+    save_every: 50
+    kl_weight: 1.0
+    ce_weight: 1.0
+    delta_reg_weight: 1.0e-4
+
+data:
+  use_synthetic_data: false
+  cache_dir: outputs/cache
+  train_wikitext_examples: 512
+  train_gsm8k_examples: 256
+  val_wikitext_examples: 128
+  gsm8k_eval_examples: 200
+  strategyqa_eval_examples: 200
+  synthetic_text_repeats: 32
+
+eval:
+  max_new_tokens: 64
+  gsm8k_examples: 200
+  strategyqa_examples: 200
+  speed_prompt_tokens: 128
+  speed_decode_tokens: 32
+
+comm:
+  dataset_name: ehovy/race
+  dataset_config_name: middle
+  max_sender_tokens: 512
+  train: {split: train,      sample_count: 2000, sampling_seed: 1100}
+  dev:  {split: validation, sample_count: 500,  sampling_seed: 1101}
+  test: {split: test,       sample_count: 1000, sampling_seed: 1102}
+  fresh: {continues: dev}  # rest of the dev walk (validation, seed 1101) after dev's 500 length-passing examples
+  phase0:
+    model: small
+    layers: all
+    exclude_last_layers_for_selection: 3
+    min_gap: 0.15
+    min_recovery: 0.5
+    bootstrap_samples: 1000
+    bootstrap_seed: 1103
+  phase1:
+    sender_model: small
+    receiver_model: large
+    sender_layers: [8, 10]
+    receiver_layers: [16, 20]  # from the 9B Phase 0 diagnostic: oracle R_acc 0.74 at 16, 0.99 at 20 (0.32 at 12)
+    ridge_lambdas: [0.001, 0.01, 0.1]
+    text_note_examples: 300
+    note_max_new_tokens: 32
+    bootstrap_samples: 1000
+    bootstrap_seed: 1104
+  phase1b:
+    train_examples: 20000       # extension of the 6000-example run (plan note §15); same seeded walk, so that run is a prefix
+    learning_rates: [1.0e-4, 3.0e-4]  # 1e-4 was selected at the top of the first grid, so the grid moves up
+    grad_accum_examples: 16
+    eval_every_examples: 2000
+  phase1c:                      # plan note §17: three channel forms x (ctx, noctx), trained together
+    train_examples: 20000       # same seeded walk as comm.train
+    learning_rate: 1.0e-4
+    grad_accum_examples: 16
+    eval_every_examples: 2000
+    sender_layer: 10
+    receiver_layer: 20
+    init_keys: {ctx: "ctx@10,20,0.001", noctx: "noctx@10,20,0.1"}  # from outputs/v1_0/phase1_ridge/ridge.pt
+    forms:
+      linear: {}
+      multi_layer:                # §17 "스모크 뒤 수정": layers 16/22 rescaled per position to layer 10 RMS; W rows start at 0
+        extra_sender_layers: [16, 22]
+        learning_rate: 3.333e-5   # 1e-4 / 3 input layers, so the three blocks together step like the linear form
+      mlp: {hidden_size: 2304}  # residual GELU MLP on the RMS-normalised layer-10 input; W2 starts at 0
+  phase1d:                      # plan note §20: wide channel (replace the passage slot at receiver layer j)
+    filler_text: "\n"           # must encode to exactly one token
+    receiver_layers: [4, 8, 12, 16]  # step 0 candidates for j
+    min_oracle_recovery: 0.9    # step 0: deepest j with R(j) >= this
+    stop_below_recovery: 0.5    # step 0: flag "stop" when max R(j) is below this
+    sender_layers: [4, 8, 12]   # step 1/2 candidates for k (emb is always fitted too); lambdas from comm.phase1
+    train_examples: 6000        # same seeded walk as comm.train
+    learning_rate: 1.0e-4
+    grad_accum_examples: 16
+    eval_every_examples: 2000
+    batch_variants: true        # false: one receiver pass per variant (same maths, lower peak memory)

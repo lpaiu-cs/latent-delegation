@@ -1,0 +1,5 @@
+base: configs/v1_0/text_note_comparison.yaml
+order_seeds: [43, 44]
+ridge: outputs/v1_0/phase1_ridge/ridge.pt
+bootstrap_seed: 1104
+bootstrap_draws: 10000

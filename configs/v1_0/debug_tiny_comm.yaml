@@ -1,0 +1,176 @@
+experiment:
+  name: debug_tiny_comm
+  output_root: outputs
+
+model:
+  family: gemma2
+  large_model_name: debug/gemma2-large-tiny
+  small_model_name: debug/gemma2-small-tiny
+  tokenizer_name: debug/simple-tokenizer
+  load_in_4bit: false
+  bnb_4bit_quant_type: nf4
+  bnb_4bit_compute_dtype: float32
+  torch_dtype: float32
+  freeze_backbones: true
+  gradient_checkpointing: false
+  trust_remote_code: false
+  allow_qwen_fallback: false
+  debug_random_init: true
+  debug_large_hidden_size: 96
+  debug_large_intermediate_size: 192
+  debug_large_num_attention_heads: 8
+  debug_large_num_key_value_heads: 4
+  debug_small_hidden_size: 64
+  debug_small_intermediate_size: 128
+  debug_small_num_attention_heads: 8
+  debug_small_num_key_value_heads: 4
+  debug_vocab_size: 320
+  debug_max_position_embeddings: 512
+
+split:
+  large_prefix_end: 23
+  large_removed_start: 24
+  large_removed_end: 29
+  large_suffix_start: 30
+  small_entry_target_layer: 13
+  small_delegate_start: 14
+  small_delegate_end: 19
+
+adapters:
+  entry_projector: affine
+  return_adapter_rank: 16
+  bridge_rank: 16
+  gate_init: 0.01
+  use_rmsnorm_after_entry: true
+  rms_norm_eps: 1.0e-6
+
+training:
+  seed: 42
+  seq_len: 128
+  micro_batch_size: 2
+  grad_accum_steps: 1
+  num_workers: 0
+  learning_rate: 1.0e-3
+  weight_decay: 0.0
+  max_grad_norm: 1.0
+  log_every: 1
+  stage_a:
+    max_steps: 2
+    save_every: 1
+  stage_b:
+    max_steps: 2
+    save_every: 1
+  stage_c:
+    max_steps: 2
+    save_every: 1
+    kl_weight: 1.0
+    ce_weight: 1.0
+    delta_reg_weight: 1.0e-3
+
+data:
+  use_synthetic_data: true
+  cache_dir: outputs/cache
+  train_wikitext_examples: 16
+  train_gsm8k_examples: 8
+  val_wikitext_examples: 8
+  gsm8k_eval_examples: 8
+  strategyqa_eval_examples: 8
+  synthetic_text_repeats: 16
+
+eval:
+  max_new_tokens: 8
+  gsm8k_examples: 8
+  strategyqa_examples: 8
+  speed_prompt_tokens: 16
+  speed_decode_tokens: 4
+
+comm:
+  dataset_name: ehovy/race
+  dataset_config_name: middle
+  max_sender_tokens: 48
+  train: {split: train, sample_count: 5, sampling_seed: 1100}
+  dev: {split: validation, sample_count: 5, sampling_seed: 1101}
+  test: {split: test, sample_count: 5, sampling_seed: 1102}
+  test_rest: {continues: test}  # rest of the test walk after its examples (plan note §26)
+  fresh: {continues: dev}
+  phase0:
+    model: small
+    layers: all
+    exclude_last_layers_for_selection: 3
+    min_gap: 0.15
+    min_recovery: 0.5
+    bootstrap_samples: 100
+    bootstrap_seed: 1103
+  phase1:
+    sender_model: small
+    receiver_model: large
+    sender_layers: [8, 10]
+    receiver_layers: [12, 20]
+    ridge_lambdas: [0.001, 0.01, 0.1]
+    text_note_examples: 3
+    note_max_new_tokens: 4
+    bootstrap_samples: 100
+    bootstrap_seed: 1104
+  phase1b:
+    train_examples: 6           # same seeded walk as comm.train; its first 5 are the ridge-fit examples
+    learning_rates: [1.0e-3, 1.0e-2]
+    grad_accum_examples: 2
+    eval_every_examples: 2
+  phase1c:
+    train_examples: 6
+    learning_rate: 1.0e-2
+    grad_accum_examples: 2
+    eval_every_examples: 2
+    sender_layer: 10
+    receiver_layer: 20
+    init_keys: {ctx: "ctx@10,20,0.001", noctx: "noctx@10,20,0.1"}
+    forms:
+      linear: {}
+      multi_layer: {extra_sender_layers: [16, 22], learning_rate: 3.333e-3}  # = phase1c.learning_rate / 3, as in gemma2_comm_1c
+      mlp: {hidden_size: 64}
+  phase1d:
+    filler_text: "~"            # the debug tokenizer drops whitespace, so "\n" would be zero tokens
+    receiver_layers: [4, 8, 12, 16]
+    min_oracle_recovery: 0.9
+    stop_below_recovery: 0.5
+    sender_layers: [4, 8, 12]
+    train_examples: 6
+    learning_rate: 1.0e-2
+    grad_accum_examples: 2
+    eval_every_examples: 2
+    batch_variants: true
+  phase1e:
+    train_examples: 6
+    learning_rate: 1.0e-2
+    reader_learning_rate: 1.0e-2
+    grad_accum_examples: 2
+    eval_every_examples: 2
+    sender_layer: 10
+    passage_layer: 8
+    receiver_layer: 20
+    init_keys: {ctx: "ctx@10,20,0.001", noctx: "noctx@10,20,0.1"}
+    key_dim: 16
+    value_dim: 32
+    heads: 4
+    batch_variants: true
+  phase1f:
+    sender_layer: 10
+    passage_layer: 8
+    receiver_layer: 20
+    init_keys: {ctx: "ctx@10,20,0.001", noctx: "noctx@10,20,0.1"}
+    key_dim: 16
+    value_dim: 32
+    heads: 4
+    fit:
+      train_examples: 6
+      learning_rate: 1.0e-2
+      reader_learning_rates: [1.0e-2, 1.0e-1]
+      grad_accum_examples: 2
+      eval_every_examples: 2
+      batch_variants: true
+    task:
+      train_examples: 6
+      learning_rate: 1.0e-2
+      grad_accum_examples: 2
+      eval_every_examples: 2
+      batch_variants: true

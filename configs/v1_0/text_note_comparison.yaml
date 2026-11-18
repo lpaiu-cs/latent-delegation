@@ -1,0 +1,12 @@
+base: configs/v1_0/gemma2_comm_1c.yaml
+train: 20000
+dev: 500
+eval: 300
+generation_batch: 32
+note_tokens: 32
+width: 2304
+batch: 4
+accumulate: 16
+lr: 0.0001
+eval_every: 2000
+seed: 42
